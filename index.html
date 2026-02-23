@@ -1,0 +1,556 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { AlertTriangle, CheckCircle, Search, Tablet, Trash2, Zap, Flame, Droplets, Skull, Power } from 'lucide-react';
+
+// --- CONFIGURAÇÕES E DADOS DO JOGO ---
+const GRID_WIDTH = 12;
+const GRID_HEIGHT = 10;
+
+const BINS = [
+  { id: 'papel', color: 'bg-blue-600', border: 'border-blue-800', label: 'Papel', type: 'Azul', x: 2, y: 0 },
+  { id: 'plastico', color: 'bg-red-600', border: 'border-red-800', label: 'Plástico', type: 'Vermelho', x: 4, y: 0 },
+  { id: 'metal', color: 'bg-yellow-500', border: 'border-yellow-700', label: 'Metal', type: 'Amarelo', x: 6, y: 0 },
+  { id: 'organico', color: 'bg-amber-800', border: 'border-amber-950', label: 'Orgânico', type: 'Marrom', x: 8, y: 0 },
+  { id: 'perigoso', color: 'bg-orange-500', border: 'border-orange-700', label: 'Perigosos', type: 'Laranja', x: 10, y: 0 },
+];
+
+const INITIAL_ITEMS = [
+  { id: 1, name: 'Caixa de Papelão', icon: '📦', x: 9, y: 7, state: 'Sólido', origin: ['Montagem'], danger: 'Verde', risk: [], correctBin: 'papel', desc: 'Resto de embalagem de peças.' },
+  { id: 2, name: 'Garrafa PET', icon: '🥤', x: 10, y: 3, state: 'Sólido', origin: ['Montagem', 'Usinagem', 'Limpeza'], danger: 'Verde', risk: [], correctBin: 'plastico', desc: 'Garrafa de água deixada pelo operador.' },
+  { id: 3, name: 'Estopa com Óleo', icon: '🧻', x: 2, y: 3, state: 'Sólido', origin: ['Usinagem', 'Limpeza'], danger: 'Vermelho', risk: ['Incêndio/Explosão', 'Contaminação do Solo/Água'], correctBin: 'perigoso', desc: 'Estopa encharcada de óleo solúvel e graxa.' },
+  { id: 4, name: 'Limalha de Ferro', icon: '⚙️', x: 4, y: 6, state: 'Sólido', origin: ['Usinagem'], danger: 'Verde', risk: [], correctBin: 'metal', desc: 'Sobras do processo do Torno CNC.' },
+  { id: 5, name: 'Solvente Usado', icon: '🛢️', x: 1, y: 8, state: 'Líquido', origin: ['Limpeza', 'Usinagem', 'Montagem'], danger: 'Vermelho', risk: ['Incêndio/Explosão', 'Contaminação do Solo/Água', 'Intoxicação Humana'], correctBin: 'perigoso', desc: 'Galão destampado com restos de thinner.' },
+  { id: 6, name: 'Pilha Vazando', icon: '🔋', x: 7, y: 5, state: 'Sólido', origin: ['Montagem', 'Limpeza', 'Usinagem'], danger: 'Vermelho', risk: ['Intoxicação Humana', 'Contaminação do Solo/Água'], correctBin: 'perigoso', desc: 'Pilha do paquímetro digital vazando ácido.' }
+];
+
+const MACHINES = [
+  { x: 1, y: 2, label: 'Torno CNC', type: 'Usinagem' },
+  { x: 3, y: 2, label: 'Fresa', type: 'Usinagem' },
+  { x: 1, y: 5, label: 'Prensa', type: 'Usinagem' },
+  { x: 9, y: 2, label: 'Bancada', type: 'Montagem' },
+  { x: 10, y: 5, label: 'Teste', type: 'Montagem' },
+  { x: 9, y: 8, label: 'Embalagem', type: 'Montagem' },
+];
+
+export default function App() {
+  // Estados do Jogo
+  const [gameState, setGameState] = useState('menu'); // menu, playing, gameover, victory
+  const [player, setPlayer] = useState({ x: 6, y: 9 });
+  const [items, setItems] = useState([]);
+  const [score, setScore] = useState(0);
+  const [carriedItem, setCarriedItem] = useState(null);
+  const [activeItem, setActiveItem] = useState(null); // Item sendo analisado no tablet
+  const [uvActive, setUvActive] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const [time, setTime] = useState(300); // 5 minutos
+
+  // Estados do Tablet
+  const [formState, setFormState] = useState('');
+  const [formOrigin, setFormOrigin] = useState('');
+  const [formDanger, setFormDanger] = useState('');
+  const [formRisk, setFormRisk] = useState('');
+
+  const startGame = () => {
+    setPlayer({ x: 6, y: 9 });
+    setItems(JSON.parse(JSON.stringify(INITIAL_ITEMS)));
+    setScore(0);
+    setCarriedItem(null);
+    setGameState('playing');
+    setTime(300);
+    setFeedback(null);
+  };
+
+  // Timer
+  useEffect(() => {
+    if (gameState === 'playing' && time > 0) {
+      const timerId = setInterval(() => setTime((t) => t - 1), 1000);
+      return () => clearInterval(timerId);
+    } else if (time === 0 && gameState === 'playing') {
+      setGameState('gameover');
+    }
+  }, [time, gameState]);
+
+  const showFeedback = (message, type = 'success') => {
+    setFeedback({ message, type });
+    setTimeout(() => setFeedback(null), 4000);
+  };
+
+  const isObstacle = (x, y) => {
+    if (x < 0 || x >= GRID_WIDTH || y < 0 || y >= GRID_HEIGHT) return true;
+    if (MACHINES.some(m => m.x === x && m.y === y)) return true;
+    if (BINS.some(b => b.x === x && b.y === y)) return true;
+    return false;
+  };
+
+  const handleMove = useCallback((dx, dy) => {
+    if (gameState !== 'playing' || activeItem) return;
+    
+    const newX = player.x + dx;
+    const newY = player.y + dy;
+
+    if (!isObstacle(newX, newY)) {
+      setPlayer({ x: newX, y: newY });
+      checkInteractions(newX, newY);
+    } else {
+      // Precisão perfeita: se "bater" numa lixeira enquanto carrega um item, ele descarta exatamente nela
+      if (carriedItem) {
+        const bumpedBin = BINS.find(b => b.x === newX && b.y === newY);
+        if (bumpedBin) {
+          handleDisposal(bumpedBin);
+        }
+      }
+    }
+  }, [gameState, activeItem, items, carriedItem, player]);
+
+  // Teclado
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      switch (e.key) {
+        case 'ArrowUp': case 'w': case 'W': handleMove(0, -1); break;
+        case 'ArrowDown': case 's': case 'S': handleMove(0, 1); break;
+        case 'ArrowLeft': case 'a': case 'A': handleMove(-1, 0); break;
+        case 'ArrowRight': case 'd': case 'D': handleMove(1, 0); break;
+        default: break;
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleMove]);
+
+  const checkInteractions = (px, py) => {
+    // Verifica Itens no chão (pisar neles)
+    if (!carriedItem) {
+      const itemOnFloor = items.find(i => i.x === px && i.y === py && !i.handled);
+      if (itemOnFloor) {
+        openTablet(itemOnFloor);
+      }
+    }
+  };
+
+  const openTablet = (item) => {
+    setActiveItem(item);
+    setFormState('');
+    setFormOrigin('');
+    setFormDanger('');
+    setFormRisk('');
+  };
+
+  const closeTablet = () => {
+    setActiveItem(null);
+  };
+
+  const validateTablet = () => {
+    if (!formState || !formOrigin || !formDanger) {
+      showFeedback('Preencha todos os campos obrigatórios!', 'error');
+      return;
+    }
+    if (formDanger === 'Vermelho' && !formRisk) {
+      showFeedback('Para resíduos perigosos, o risco principal deve ser identificado!', 'error');
+      return;
+    }
+
+    const isCorrect = 
+      formState === activeItem.state &&
+      activeItem.origin.includes(formOrigin) &&
+      formDanger === activeItem.danger &&
+      (activeItem.danger === 'Verde' || activeItem.risk.includes(formRisk));
+
+    if (isCorrect) {
+      showFeedback('Análise Correta! Leve o resíduo para a Ilha Ecológica.', 'success');
+      setScore(s => s + 50);
+      setCarriedItem(activeItem);
+      setItems(items.filter(i => i.id !== activeItem.id));
+      closeTablet();
+    } else {
+      showFeedback('ERRO NA ANÁLISE! Refaça o checklist CSI. Fique atento às propriedades.', 'error');
+      setScore(s => Math.max(0, s - 10));
+    }
+  };
+
+  const handleDisposal = (bin) => {
+    if (carriedItem.correctBin === bin.id) {
+      showFeedback(`Conformidade OK! ${carriedItem.name} descartado corretamente.`, 'success');
+      setScore(s => s + 100);
+      setCarriedItem(null);
+      
+      // Checa vitória
+      if (items.length === 0) {
+        setTimeout(() => setGameState('victory'), 1500);
+      }
+    } else {
+      showFeedback(`QUASE ACIDENTE! Risco detectado. Você jogou ${carriedItem.name} no coletor errado!`, 'critical');
+      setScore(s => Math.max(0, s - 50));
+      // Devolve pro chão
+      setItems([...items, { ...carriedItem, x: player.x, y: player.y + 1 }]);
+      setCarriedItem(null);
+    }
+  };
+
+  const formatTime = (seconds) => {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
+
+  // --- COMPONENTES DE TELA ---
+
+  if (gameState === 'menu') {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4 font-sans text-slate-200">
+        <div className="max-w-2xl bg-slate-800 p-8 rounded-xl shadow-2xl border-t-4 border-emerald-500">
+          <div className="flex items-center gap-4 mb-6">
+            <Search className="w-12 h-12 text-emerald-500" />
+            <h1 className="text-4xl font-bold text-white">CSI Aerovale</h1>
+          </div>
+          <h2 className="text-xl text-emerald-400 mb-4 font-semibold">Missão: Ameaça Invisível</h2>
+          <p className="mb-4 text-lg">
+            A Aerovale recebeu uma multa ambiental ontem. Alguém descartou resíduos perigosos no lixo comum! 
+            Como Auxiliar de Produção, sua missão é periciar a linha, identificar os erros e segregar os resíduos antes que a fábrica seja lacrada.
+          </p>
+          <div className="bg-slate-700 p-4 rounded-lg mb-6 text-sm">
+            <h3 className="font-bold text-white mb-2">Instruções:</h3>
+            <ul className="list-disc pl-5 space-y-1">
+              <li>Use as <b>Setas do Teclado</b> ou botões na tela para andar.</li>
+              <li>Ande sobre os resíduos para abrir o <b>Tablet Industrial</b>.</li>
+              <li>Classifique corretamente para poder recolher o item.</li>
+              <li>Leve o item até a <b>Ilha Ecológica</b> (topo da tela) no coletor correto.</li>
+              <li>Cuidado: Descarte errado gera risco de acidente!</li>
+            </ul>
+          </div>
+          <button 
+            onClick={startGame}
+            className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-4 rounded-lg text-xl transition-colors shadow-lg flex justify-center items-center gap-2"
+          >
+            <Power /> INICIAR EXPEDIENTE
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (gameState === 'gameover' || gameState === 'victory') {
+    const isVictory = gameState === 'victory';
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4 text-slate-200">
+        <div className="max-w-md w-full bg-slate-800 p-8 rounded-xl shadow-2xl text-center">
+          {isVictory ? (
+            <CheckCircle className="w-24 h-24 text-emerald-500 mx-auto mb-4" />
+          ) : (
+            <AlertTriangle className="w-24 h-24 text-red-500 mx-auto mb-4" />
+          )}
+          <h1 className={`text-4xl font-bold mb-2 ${isVictory ? 'text-emerald-500' : 'text-red-500'}`}>
+            {isVictory ? 'Auditoria Concluída!' : 'Fábrica Lacrada!'}
+          </h1>
+          <p className="text-xl mb-6">Pontuação Final: <strong className="text-white">{score}</strong></p>
+          <p className="mb-8 text-slate-400">
+            {isVictory 
+              ? "Excelente trabalho! Você segregou todos os resíduos corretamente, evitou acidentes e salvou a Aerovale da multa ambiental." 
+              : "O tempo acabou ou houveram muitas falhas críticas. Os fiscais fecharam a produção."}
+          </p>
+          <button 
+            onClick={startGame}
+            className="w-full bg-slate-600 hover:bg-slate-500 text-white font-bold py-3 rounded-lg transition-colors"
+          >
+            Jogar Novamente
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-200 flex flex-col items-center justify-center p-2 lg:p-4 font-sans selection:bg-emerald-500/30">
+      
+      {/* HUD HEADER */}
+      <div className="w-full max-w-4xl bg-slate-800 p-4 rounded-t-xl flex flex-wrap justify-between items-center border-b border-slate-700 gap-2">
+        <div className="flex items-center gap-4">
+          <div className="bg-slate-900 px-4 py-2 rounded-lg border border-slate-700 flex items-center gap-2">
+            <span className="text-slate-400 text-sm font-bold uppercase tracking-wider">Score</span>
+            <span className="text-emerald-400 font-mono text-xl">{score}</span>
+          </div>
+          <div className="bg-slate-900 px-4 py-2 rounded-lg border border-slate-700 flex items-center gap-2">
+            <span className="text-slate-400 text-sm font-bold uppercase tracking-wider">Tempo</span>
+            <span className={`${time < 60 ? 'text-red-400 animate-pulse' : 'text-slate-200'} font-mono text-xl`}>
+              {formatTime(time)}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button 
+            onClick={() => setUvActive(!uvActive)}
+            className={`px-4 py-2 rounded-lg font-bold flex items-center gap-2 transition-all ${uvActive ? 'bg-purple-600 text-white shadow-[0_0_15px_rgba(147,51,234,0.5)]' : 'bg-slate-700 text-slate-300'}`}
+          >
+            <Zap className="w-4 h-4" /> Lanterna UV
+          </button>
+          
+          <div className="bg-slate-900 px-4 py-2 rounded-lg border border-slate-700 flex items-center gap-2 min-w-[150px]">
+             <span className="text-slate-400 text-xs font-bold uppercase">Carregando:</span>
+             <span className="text-lg">{carriedItem ? carriedItem.icon : 'Mãos Vazias'}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* FEEDBACK OVERLAY GLOBAL (Corrigido para aparecer sempre no topo) */}
+      {feedback && (
+        <div className={`fixed top-10 left-1/2 -translate-x-1/2 z-[100] px-6 py-3 rounded-xl font-bold shadow-2xl flex items-center gap-3 max-w-[90%] w-max animate-bounce
+          ${feedback.type === 'success' ? 'bg-emerald-600 text-white' : 
+            feedback.type === 'critical' ? 'bg-red-600 text-white animate-pulse' : 'bg-orange-500 text-white'}`}
+        >
+          {feedback.type === 'success' ? <CheckCircle /> : <AlertTriangle />}
+          {feedback.message}
+        </div>
+      )}
+
+      {/* GAME AREA */}
+      <div className="relative w-full max-w-4xl bg-slate-800 rounded-b-xl overflow-hidden shadow-2xl">
+        
+        {/* FACTORY FLOOR (GRID) */}
+        <div 
+          className={`grid bg-slate-900 relative transition-colors duration-500 ${uvActive ? 'bg-slate-950' : ''}`}
+          style={{ 
+            gridTemplateColumns: `repeat(${GRID_WIDTH}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${GRID_HEIGHT}, 50px)`,
+            backgroundImage: `radial-gradient(#334155 1px, transparent 1px)`,
+            backgroundSize: `calc(100% / ${GRID_WIDTH}) 50px`
+          }}
+        >
+          {/* Zonas de Piso */}
+          <div className="absolute top-[50px] left-0 w-5/12 h-full bg-slate-800/30 border-r-2 border-dashed border-slate-700 flex items-end p-2 opacity-50 pointer-events-none">
+            <span className="text-slate-500 font-bold uppercase tracking-widest text-2xl">Setor Usinagem</span>
+          </div>
+          <div className="absolute top-[50px] right-0 w-7/12 h-full bg-slate-700/20 flex items-end justify-end p-2 opacity-50 pointer-events-none">
+            <span className="text-slate-500 font-bold uppercase tracking-widest text-2xl">Setor Montagem</span>
+          </div>
+
+          {/* Ilha Ecológica (Top Row) */}
+          <div className="col-span-12 row-span-1 bg-slate-800 flex justify-center items-center gap-1 border-b-4 border-emerald-900">
+             <span className="text-emerald-500 font-bold mr-4 flex items-center gap-2"><Trash2 className="w-5 h-5"/> ILHA ECOLÓGICA</span>
+          </div>
+
+          {/* Renderização Lixeiras */}
+          {BINS.map(bin => (
+             <div 
+                key={bin.id}
+                className="absolute flex flex-col items-center justify-center transition-transform hover:scale-105"
+                style={{ 
+                  left: `calc(100% / ${GRID_WIDTH} * ${bin.x})`, 
+                  top: `calc(50px * ${bin.y})`,
+                  width: `calc(100% / ${GRID_WIDTH})`,
+                  height: '50px'
+                }}
+             >
+                <div className={`w-8 h-10 ${bin.color} ${bin.border} border-t-8 border-x-4 rounded-b-md flex items-center justify-center shadow-lg relative`}>
+                    <div className="absolute -top-3 w-10 h-2 bg-slate-300 rounded-sm"></div>
+                    <span className="text-white/50 text-xs">♻️</span>
+                </div>
+             </div>
+          ))}
+
+          {/* Renderização Máquinas */}
+          {MACHINES.map((m, i) => (
+             <div 
+                key={`m-${i}`}
+                className="absolute flex items-center justify-center z-10"
+                style={{ 
+                  left: `calc(100% / ${GRID_WIDTH} * ${m.x})`, 
+                  top: `calc(50px * ${m.y})`,
+                  width: `calc(100% / ${GRID_WIDTH})`,
+                  height: '50px'
+                }}
+             >
+                <div className="bg-slate-700 w-[90%] h-[90%] rounded-md border-b-4 border-slate-900 flex flex-col items-center justify-center shadow-md">
+                   {m.type === 'Usinagem' ? <span className="text-xl">⚙️</span> : <span className="text-xl">🗜️</span>}
+                   <span className="text-[9px] text-slate-300 font-bold mt-1 leading-none">{m.label}</span>
+                </div>
+             </div>
+          ))}
+
+          {/* Renderização Itens (Resíduos) */}
+          {items.map(item => (
+            <div 
+              key={item.id}
+              className={`absolute flex items-center justify-center cursor-pointer z-20 transition-all duration-300
+                ${uvActive ? 'drop-shadow-[0_0_8px_rgba(168,85,247,0.8)] scale-110' : ''}
+                ${Math.abs(player.x - item.x) <= 1 && Math.abs(player.y - item.y) <= 1 ? 'hover:scale-125' : ''}
+              `}
+              style={{ 
+                left: `calc(100% / ${GRID_WIDTH} * ${item.x})`, 
+                top: `calc(50px * ${item.y})`,
+                width: `calc(100% / ${GRID_WIDTH})`,
+                height: '50px'
+              }}
+              onClick={() => {
+                if(Math.abs(player.x - item.x) <= 1 && Math.abs(player.y - item.y) <= 1 && !carriedItem) openTablet(item);
+              }}
+            >
+              <div className="text-2xl filter drop-shadow-md animate-pulse">{item.icon}</div>
+              {uvActive && <div className="absolute -bottom-2 text-[8px] bg-purple-900 text-white px-1 rounded font-bold">SUSPEITO</div>}
+            </div>
+          ))}
+
+          {/* Renderização Jogador */}
+          <div 
+            className="absolute flex items-center justify-center transition-all duration-200 ease-out z-30"
+            style={{ 
+              left: `calc(100% / ${GRID_WIDTH} * ${player.x})`, 
+              top: `calc(50px * ${player.y})`,
+              width: `calc(100% / ${GRID_WIDTH})`,
+              height: '50px'
+            }}
+          >
+            <div className="relative">
+              <span className="text-3xl filter drop-shadow-xl">👷‍♂️</span>
+              {carriedItem && (
+                <span className="absolute -top-3 -right-3 text-lg bg-slate-800 rounded-full w-6 h-6 flex items-center justify-center border-2 border-emerald-500">
+                  {carriedItem.icon}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        
+        {/* On-screen controls for mobile/accessibility */}
+        <div className="bg-slate-800 border-t border-slate-700 p-4 flex justify-center gap-4 lg:hidden">
+             <div className="grid grid-cols-3 gap-2 w-48">
+                <div />
+                <button onClick={() => handleMove(0, -1)} className="bg-slate-700 p-4 rounded-lg active:bg-slate-600 flex justify-center">⬆️</button>
+                <div />
+                <button onClick={() => handleMove(-1, 0)} className="bg-slate-700 p-4 rounded-lg active:bg-slate-600 flex justify-center">⬅️</button>
+                <button onClick={() => handleMove(0, 1)} className="bg-slate-700 p-4 rounded-lg active:bg-slate-600 flex justify-center">⬇️</button>
+                <button onClick={() => handleMove(1, 0)} className="bg-slate-700 p-4 rounded-lg active:bg-slate-600 flex justify-center">➡️</button>
+             </div>
+        </div>
+
+      </div>
+
+      {/* TABLET MODAL (CSI INTERFACE) */}
+      {activeItem && (
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+          <div className="bg-slate-800 w-full max-w-lg rounded-2xl border-4 border-slate-600 shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+            
+            {/* Tablet Header */}
+            <div className="bg-slate-900 p-4 border-b border-slate-700 flex items-center gap-3">
+              <Tablet className="text-blue-400 w-6 h-6" />
+              <h2 className="text-xl font-bold text-white tracking-widest uppercase">Sistema CSI Aerovale</h2>
+            </div>
+
+            {/* Tablet Content */}
+            <div className="p-6 overflow-y-auto max-h-[70vh]">
+              
+              {/* Scan Area */}
+              <div className="bg-slate-900 rounded-xl p-4 mb-6 flex items-center gap-4 border border-slate-700 relative overflow-hidden">
+                <div className="absolute inset-0 bg-blue-500/10 animate-pulse pointer-events-none"></div>
+                <div className="text-5xl bg-slate-800 w-20 h-20 flex items-center justify-center rounded-lg border-2 border-blue-500/50 relative z-10">
+                  {activeItem.icon}
+                </div>
+                <div className="relative z-10">
+                  <p className="text-blue-400 text-sm font-bold uppercase mb-1">Evidência Detectada</p>
+                  <p className="text-white text-lg font-medium">{activeItem.name}</p>
+                  <p className="text-slate-400 text-sm italic">"{activeItem.desc}"</p>
+                </div>
+              </div>
+
+              {/* Form: Estado */}
+              <div className="mb-5">
+                <p className="text-slate-300 font-bold mb-2 uppercase text-sm">1. Estado Físico:</p>
+                <div className="flex gap-2">
+                  {['Sólido', 'Líquido', 'Gasoso'].map(s => (
+                    <button 
+                      key={s}
+                      onClick={() => setFormState(s)}
+                      className={`flex-1 py-2 rounded font-medium border-2 transition-colors ${formState === s ? 'bg-blue-600 border-blue-400 text-white' : 'bg-slate-700 border-slate-600 text-slate-400 hover:bg-slate-600'}`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Form: Origem */}
+              <div className="mb-5">
+                <p className="text-slate-300 font-bold mb-2 uppercase text-sm">2. Setor de Origem:</p>
+                <div className="flex gap-2">
+                  {['Usinagem', 'Montagem', 'Limpeza'].map(o => (
+                    <button 
+                      key={o}
+                      onClick={() => setFormOrigin(o)}
+                      className={`flex-1 py-2 rounded font-medium border-2 transition-colors ${formOrigin === o ? 'bg-blue-600 border-blue-400 text-white' : 'bg-slate-700 border-slate-600 text-slate-400 hover:bg-slate-600'}`}
+                    >
+                      {o}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Form: Periculosidade */}
+              <div className="mb-5">
+                <p className="text-slate-300 font-bold mb-2 uppercase text-sm">3. Classificação de Periculosidade:</p>
+                <div className="flex gap-4">
+                  <button 
+                    onClick={() => { setFormDanger('Verde'); setFormRisk(''); }}
+                    className={`flex-1 flex flex-col items-center p-3 rounded-xl border-2 transition-all ${formDanger === 'Verde' ? 'bg-emerald-900 border-emerald-500 text-emerald-300 shadow-[0_0_15px_rgba(16,185,129,0.3)]' : 'bg-slate-800 border-slate-600 text-slate-500 grayscale opacity-70 hover:opacity-100'}`}
+                  >
+                    <CheckCircle className="mb-1 w-8 h-8" />
+                    <span className="font-bold">Comum/Reciclável</span>
+                    <span className="text-xs mt-1">Classe II</span>
+                  </button>
+                  <button 
+                    onClick={() => setFormDanger('Vermelho')}
+                    className={`flex-1 flex flex-col items-center p-3 rounded-xl border-2 transition-all ${formDanger === 'Vermelho' ? 'bg-red-900 border-red-500 text-red-300 shadow-[0_0_15px_rgba(239,68,68,0.3)]' : 'bg-slate-800 border-slate-600 text-slate-500 grayscale opacity-70 hover:opacity-100'}`}
+                  >
+                    <Skull className="mb-1 w-8 h-8" />
+                    <span className="font-bold">Perigoso</span>
+                    <span className="text-xs mt-1">Classe I</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Form: Risco Analítico (Só aparece se Vermelho) */}
+              {formDanger === 'Vermelho' && (
+                <div className="mb-5 p-4 bg-red-950/30 border border-red-800/50 rounded-xl animate-in fade-in slide-in-from-top-4">
+                  <p className="text-red-400 font-bold mb-3 uppercase text-sm flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4" /> Qual o Risco Principal?
+                  </p>
+                  <div className="grid gap-2">
+                    {[
+                      { id: 'Incêndio/Explosão', icon: <Flame className="w-5 h-5 text-orange-500"/> },
+                      { id: 'Contaminação do Solo/Água', icon: <Droplets className="w-5 h-5 text-blue-500"/> },
+                      { id: 'Intoxicação Humana', icon: <Skull className="w-5 h-5 text-green-500"/> }
+                    ].map(r => (
+                      <button 
+                        key={r.id}
+                        onClick={() => setFormRisk(r.id)}
+                        className={`flex items-center gap-3 w-full p-3 rounded text-left border transition-colors ${formRisk === r.id ? 'bg-red-900/80 border-red-500 text-white' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'}`}
+                      >
+                        {r.icon} {r.id}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            </div>
+
+            {/* Tablet Footer/Actions */}
+            <div className="bg-slate-900 p-4 border-t border-slate-700 flex justify-end gap-3">
+              <button 
+                onClick={closeTablet}
+                className="px-6 py-2 rounded font-bold text-slate-400 hover:text-white transition-colors"
+              >
+                Cancelar
+              </button>
+              <button 
+                onClick={validateTablet}
+                className="px-6 py-2 rounded font-bold bg-blue-600 hover:bg-blue-500 text-white transition-colors shadow-lg flex items-center gap-2"
+              >
+                Validar e Recolher <CheckCircle className="w-4 h-4"/>
+              </button>
+            </div>
+            
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+}
